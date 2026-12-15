@@ -1,0 +1,1 @@
+wnm ALL=(root) NOPASSWD: /usr/sbin/iptables-save -t nat, /usr/sbin/ufw status verbose, /usr/local/sbin/wnm-apply ""

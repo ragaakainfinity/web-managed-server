@@ -1,0 +1,459 @@
+#!/usr/bin/python3
+import ipaddress
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+SYSCTL_FILE = Path('/etc/sysctl.d/99-web-network-manager.conf')
+BACKUP_DIR = Path('/var/backups/web-network-manager')
+AUDIT_FILE = Path('/var/lib/web-network-manager/audit.log')
+
+
+def run(args, timeout=20):
+    p = subprocess.run(args, text=True, capture_output=True, timeout=timeout, check=False)
+    if p.returncode:
+        raise RuntimeError((p.stderr or p.stdout or f'Command gagal: {args[0]}').strip())
+    return p.stdout.strip()
+
+
+def backup(path):
+    if path.exists():
+        BACKUP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+        target = BACKUP_DIR / f'{path.name}.{stamp}.bak'
+        shutil.copy2(path, target)
+        return str(target)
+    return None
+
+
+def audit(entry):
+    AUDIT_FILE.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
+    with AUDIT_FILE.open('a', encoding='utf-8') as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + '\n')
+    os.chmod(AUDIT_FILE, 0o640)
+
+
+def forwarding(data):
+    values = {}
+    for key in ('ipv4', 'ipv6'):
+        value = data.get(key)
+        if value not in (0, 1):
+            raise ValueError(f'Nilai {key} harus 0 atau 1')
+        values[key] = value
+    old = backup(SYSCTL_FILE)
+    previous = {}
+    for key in ('net.ipv4.ip_forward', 'net.ipv6.conf.all.forwarding'):
+        previous[key] = Path('/proc/sys') / key.replace('.', '/')
+        previous[key] = previous[key].read_text().strip()
+    content = (
+        f'net.ipv4.ip_forward={values["ipv4"]}\n'
+        f'net.ipv6.conf.all.forwarding={values["ipv6"]}\n'
+    )
+    tmp = SYSCTL_FILE.with_suffix('.tmp')
+    tmp.write_text(content, encoding='utf-8')
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, SYSCTL_FILE)
+    try:
+        run(['/usr/sbin/sysctl', '-w', f'net.ipv4.ip_forward={values["ipv4"]}'])
+        run(['/usr/sbin/sysctl', '-w', f'net.ipv6.conf.all.forwarding={values["ipv6"]}'])
+    except Exception:
+        if old:
+            shutil.copy2(old, SYSCTL_FILE)
+        else:
+            SYSCTL_FILE.unlink(missing_ok=True)
+        for key, value in previous.items():
+            try:
+                run(['/usr/sbin/sysctl', '-w', f'{key}={value}'])
+            except Exception:
+                pass
+        raise
+    return {'ipv4': values['ipv4'], 'ipv6': values['ipv6'], 'backup': old}
+
+
+def firewall(data):
+    action = data.get('action')
+    if action not in ('allow', 'deny', 'delete-allow', 'delete-deny'):
+        raise ValueError('Aksi firewall tidak valid')
+    port = data.get('port')
+    if not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError('Port harus angka 1-65535')
+    proto = data.get('protocol')
+    if proto not in ('tcp', 'udp'):
+        raise ValueError('Protokol harus tcp atau udp')
+    source = data.get('source', '').strip()
+    args = ['/usr/sbin/ufw']
+    if action.startswith('delete-'):
+        args.append('--force')
+        args.append('delete')
+        args.append(action.removeprefix('delete-'))
+    else:
+        args.append(action)
+    if source:
+        try:
+            source = str(ipaddress.ip_network(source, strict=False))
+        except ValueError:
+            raise ValueError('Source harus alamat IP/CIDR yang valid')
+        args += ['from', source, 'to', 'any', 'port', str(port), 'proto', proto]
+    else:
+        args.append(f'{port}/{proto}')
+    rule_files = (Path('/etc/ufw/user.rules'), Path('/etc/ufw/user6.rules'))
+    backups = {str(path): backup(path) for path in rule_files}
+    try:
+        output = run(args)
+    except Exception:
+        for path in rule_files:
+            saved = backups[str(path)]
+            if saved:
+                shutil.copy2(saved, path)
+        try:
+            run(['/usr/sbin/ufw', 'reload'])
+        except Exception:
+            pass
+        raise
+    return {'command': ' '.join(args), 'output': output, 'backups': backups}
+
+
+def main():
+    raw = sys.stdin.read(16385)
+    if len(raw) > 16384:
+        raise ValueError('Payload terlalu besar')
+    data = json.loads(raw or '{}')
+    operation = data.get('operation')
+    if operation == 'forwarding':
+        result = forwarding(data)
+    elif operation == 'firewall':
+        result = firewall(data)
+    elif operation == 'nat':
+        result = nat(data)
+    elif operation == 'forward_list':
+        result = forward_list()
+    elif operation == 'forward_rule':
+        result = forward_rule(data)
+    else:
+        raise ValueError('Operasi tidak diizinkan')
+    if operation != 'forward_list':
+        audit({'time': datetime.now(timezone.utc).isoformat(), 'operation': operation, 'data': data, 'result': result, 'status': 'success'})
+    print(json.dumps({'ok': True, 'result': result}))
+
+
+
+def nat(data):
+    action = data.get('action')
+    chain = data.get('chain')
+    target = data.get('target')
+    proto = data.get('protocol', 'all')
+
+    if action not in ('add', 'delete'):
+        raise ValueError('Aksi NAT harus add atau delete')
+
+    if chain not in ('PREROUTING', 'POSTROUTING', 'OUTPUT'):
+        raise ValueError('Chain NAT tidak diizinkan')
+
+    if proto not in ('tcp', 'udp', 'all'):
+        raise ValueError('Protokol harus tcp, udp, atau all')
+
+    allowed_targets = {
+        'PREROUTING': ('DNAT', 'REDIRECT'),
+        'OUTPUT': ('DNAT', 'REDIRECT'),
+        'POSTROUTING': ('SNAT', 'MASQUERADE'),
+    }
+    if target not in allowed_targets[chain]:
+        raise ValueError('Target tidak sesuai dengan chain')
+
+    args = []
+
+    for field, option in (
+        ('source', '-s'),
+        ('destination', '-d'),
+    ):
+        value = (data.get(field) or '').strip()
+        if value:
+            try:
+                network = ipaddress.ip_network(value, strict=False)
+                if network.version != 4:
+                    raise ValueError()
+            except ValueError:
+                raise ValueError(f'{field} harus IPv4 atau CIDR yang valid')
+            args.extend([option, str(network)])
+
+    in_interface = (data.get('in_interface') or '').strip()
+    out_interface = (data.get('out_interface') or '').strip()
+
+    if in_interface:
+        if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,15}', in_interface):
+            raise ValueError('Input interface tidak valid')
+        if chain != 'PREROUTING':
+            raise ValueError('Input interface hanya untuk PREROUTING')
+        args.extend(['-i', in_interface])
+
+    if out_interface:
+        if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,15}', out_interface):
+            raise ValueError('Output interface tidak valid')
+        if chain not in ('POSTROUTING', 'OUTPUT'):
+            raise ValueError('Output interface hanya untuk POSTROUTING atau OUTPUT')
+        args.extend(['-o', out_interface])
+
+    dport = data.get('dport')
+    to_port = data.get('to_port')
+
+    if dport is not None:
+        if proto not in ('tcp', 'udp'):
+            raise ValueError('Destination port memerlukan TCP atau UDP')
+        if not isinstance(dport, int) or not 1 <= dport <= 65535:
+            raise ValueError('Destination port tidak valid')
+        args.extend(['-p', proto, '--dport', str(dport)])
+    elif proto != 'all':
+        args.extend(['-p', proto])
+
+    to_address = (data.get('to_address') or '').strip()
+
+    if target in ('DNAT', 'SNAT'):
+        try:
+            address = ipaddress.ip_address(to_address)
+            if address.version != 4:
+                raise ValueError()
+        except ValueError:
+            raise ValueError(f'{target} memerlukan alamat IPv4 tujuan yang valid')
+        to_address = str(address)
+
+    if target == 'DNAT':
+        if to_port is not None and not 1 <= to_port <= 65535:
+            raise ValueError('To port tidak valid')
+        value = to_address + (f':{to_port}' if to_port else '')
+        args.extend(['-j', 'DNAT', '--to-destination', value])
+
+    elif target == 'SNAT':
+        if to_port is not None:
+            raise ValueError('To port tidak digunakan untuk SNAT')
+        args.extend(['-j', 'SNAT', '--to-source', to_address])
+
+    elif target == 'MASQUERADE':
+        if to_address or to_port is not None:
+            raise ValueError('MASQUERADE tidak menggunakan alamat atau port tujuan')
+        args.extend(['-j', 'MASQUERADE'])
+
+    elif target == 'REDIRECT':
+        if to_address:
+            raise ValueError('REDIRECT tidak menggunakan alamat tujuan')
+        args.extend(['-j', 'REDIRECT'])
+        if to_port is not None:
+            if not 1 <= to_port <= 65535:
+                raise ValueError('To port tidak valid')
+            args.extend(['--to-ports', str(to_port)])
+
+    if not args:
+        raise ValueError('Spesifikasi aturan NAT kosong')
+
+    base = ['/usr/sbin/iptables', '-w', '-t', 'nat']
+    check = subprocess.run(
+        base + ['-C', chain] + args,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False
+    )
+
+    if action == 'add' and check.returncode == 0:
+        raise ValueError('Aturan NAT yang sama sudah ada')
+
+    if action == 'delete' and check.returncode != 0:
+        raise ValueError('Aturan NAT tidak ditemukan; tidak ada yang dihapus')
+
+    BACKUP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+    snapshot = run(['/usr/sbin/iptables-save', '-t', 'nat'])
+    snapshot_file = BACKUP_DIR / f'nat.{stamp}.rules'
+    snapshot_file.write_text(snapshot + '\n', encoding='utf-8')
+    os.chmod(snapshot_file, 0o600)
+
+    command = base + [
+        '-A' if action == 'add' else '-D',
+        chain
+    ] + args
+
+    output = run(command)
+
+    return {
+        'action': action,
+        'chain': chain,
+        'target': target,
+        'command': ' '.join(command),
+        'backup': str(snapshot_file),
+        'output': output,
+    }
+
+
+def forward_rule_args(data):
+    action = data.get('action')
+    if action not in ('add', 'delete'):
+        raise ValueError('Aksi FORWARD harus add atau delete')
+
+    args = []
+    has_interface = False
+
+    for field, option in (
+        ('in_interface', '-i'),
+        ('out_interface', '-o'),
+    ):
+        value = (data.get(field) or '').strip()
+        if value:
+            if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,15}', value):
+                raise ValueError(f'Interface {field} tidak valid')
+            args += [option, value]
+            has_interface = True
+
+    if not has_interface:
+        raise ValueError('Minimal isi Input Interface atau Output Interface')
+
+    for field, option in (('source', '-s'), ('destination', '-d')):
+        value = (data.get(field) or '').strip()
+        if value:
+            try:
+                network = ipaddress.ip_network(value, strict=False)
+                if network.version != 4:
+                    raise ValueError()
+                value = str(network)
+            except ValueError:
+                raise ValueError(f'{field} harus IPv4/CIDR yang valid')
+            args += [option, value]
+
+    proto = data.get('protocol', 'all')
+    if proto not in ('all', 'tcp', 'udp'):
+        raise ValueError('Protokol harus all, tcp, atau udp')
+
+    port = data.get('dport')
+    if port is not None:
+        if proto not in ('tcp', 'udp'):
+            raise ValueError('Port hanya dapat digunakan dengan TCP atau UDP')
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ValueError('Destination port harus 1-65535')
+
+    if proto != 'all':
+        args += ['-p', proto]
+    if port is not None:
+        args += ['--dport', str(port)]
+
+    args += ['-m', 'comment', '--comment', 'wnm-managed', '-j', 'ACCEPT']
+    return action, args
+
+
+def forward_list():
+    output = run(['/usr/sbin/iptables-save', '-c'])
+    rules = []
+
+    for line in output.splitlines():
+        if not line.startswith('[') or '-A FORWARD ' not in line:
+            continue
+
+        counter = re.match(r'^\[(\d+):(\d+)\]\s+', line)
+        if not counter:
+            continue
+
+        tokens = shlex.split(line[counter.end():])
+        if len(tokens) < 3 or tokens[:2] != ['-A', 'FORWARD']:
+            continue
+
+        if '-j' not in tokens:
+            continue
+        target_index = tokens.index('-j')
+        if target_index + 1 >= len(tokens) or tokens[target_index + 1] != 'ACCEPT':
+            continue
+
+        managed = (
+            '--comment' in tokens
+            and tokens[tokens.index('--comment') + 1:tokens.index('--comment') + 2] == ['wnm-managed']
+        )
+
+        item = {
+            'pkts': int(counter.group(1)),
+            'bytes': int(counter.group(2)),
+            'protocol': 'all',
+            'source': '',
+            'destination': '',
+            'in_interface': '',
+            'out_interface': '',
+            'dport': None,
+            'managed': managed,
+}
+
+        i = 2
+        while i < len(tokens):
+            key = tokens[i]
+            if key in ('-s', '-d', '-i', '-o', '-p', '--dport') and i + 1 < len(tokens):
+                value = tokens[i + 1]
+                field = {
+                    '-s': 'source',
+                    '-d': 'destination',
+                    '-i': 'in_interface',
+                    '-o': 'out_interface',
+                    '-p': 'protocol',
+                    '--dport': 'dport',
+                }[key]
+                item[field] = int(value) if key == '--dport' else value
+                i += 2
+            else:
+                i += 1
+
+        rules.append(item)
+
+    return {'rules': rules}
+
+
+def forward_rule(data):
+    action, args = forward_rule_args(data)
+
+    check = ['/usr/sbin/iptables', '-C', 'FORWARD'] + args
+    result = subprocess.run(check, text=True, capture_output=True, check=False)
+
+    if action == 'delete' and result.returncode:
+        raise ValueError('Rule WNM tidak ditemukan; tidak ada perubahan')
+    if action == 'add' and result.returncode == 0:
+        raise ValueError('Rule tersebut sudah ada')
+    if result.returncode not in (0, 1):
+        raise RuntimeError((result.stderr or 'Gagal memeriksa rule FORWARD').strip())
+
+    # Snapshot filter table sebelum perubahan.
+    BACKUP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+    snapshot = run(['/usr/sbin/iptables-save', '-t', 'filter'])
+    snapshot_file = BACKUP_DIR / f'forward.{stamp}.rules'
+    snapshot_file.write_text(snapshot + '\n', encoding='utf-8')
+    os.chmod(snapshot_file, 0o600)
+
+    if action == 'add':
+        current = run(['/usr/sbin/iptables', '-S', 'FORWARD']).splitlines()
+        anchor = '-A FORWARD -j ufw-before-forward'
+        if anchor not in current:
+            raise RuntimeError('Chain ufw-before-forward tidak ditemukan; rule tidak ditambahkan')
+
+        position = current.index(anchor) + 2
+        command = ['/usr/sbin/iptables', '-I', 'FORWARD', str(position)] + args
+    else:
+        command = ['/usr/sbin/iptables', '-D', 'FORWARD'] + args
+
+    output = run(command)
+    return {
+        'action': action,
+        'command': ' '.join(command),
+        'backup': str(snapshot_file),
+        'output': output,
+    }
+
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as exc:
+        try:
+            audit({'time': datetime.now(timezone.utc).isoformat(), 'status': 'error', 'error': str(exc)})
+        except Exception:
+            pass
+        print(json.dumps({'ok': False, 'error': str(exc)}))
+        sys.exit(1)

@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Network Manager</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0b1220;--panel:#111c2e;--panel2:#0d1728;--line:#26364d;--text:#e8eef8;--muted:#91a2ba;--blue:#69aef5;--green:#42c98a;--red:#ff7777;--amber:#f0bd61}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Inter,system-ui,-apple-system,Segoe UI,sans-serif}
+    header{padding:22px max(20px,calc((100% - 1440px)/2));border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:16px;background:#0e192a}
+    h1{font-size:21px;margin:0;font-weight:700;letter-spacing:.2px}h2{font-size:15px;margin:0;font-weight:650}h3{font-size:13px;margin:18px 0 10px}
+    .sub,.muted,.hint{color:var(--muted)}.sub{font-size:12px;margin-top:3px}.hint{font-size:12px;margin-top:12px}
+    main{max-width:1440px;margin:auto;padding:22px 20px 40px}.headrow{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
+    .grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:14px}.card{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:17px;min-width:0}.span-3{grid-column:span 3}.span-4{grid-column:span 4}.span-6{grid-column:span 6}.span-8{grid-column:span 8}.span-12{grid-column:span 12}
+    .stat{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.stat-label{font-size:12px;color:var(--muted)}.stat-value{font-size:19px;font-weight:700;margin-top:5px;overflow-wrap:anywhere}.stat-note{font-size:11px;color:var(--muted);margin-top:4px}
+    .icon{width:34px;height:34px;border-radius:10px;background:#1a2d46;color:var(--blue);display:grid;place-items:center;font-size:17px}
+    .pill{display:inline-flex;align-items:center;gap:5px;border-radius:20px;padding:3px 8px;font-size:11px;font-weight:650;background:#1a3a31;color:#8ce0b5;white-space:nowrap}.pill.warn{background:#40331d;color:#f2c875}.pill.bad{background:#45252b;color:#ff9ba0}.pill.neutral{background:#263246;color:#c0ccdc}
+    .section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:13px}.section-head small{color:var(--muted);font-size:11px}
+    .table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}th{text-align:left;color:var(--muted);font-size:11px;font-weight:600;padding:9px 10px;border-bottom:1px solid var(--line)}td{padding:10px;border-bottom:1px solid #202e42;font-size:12px}tbody tr:last-child td{border-bottom:0}tbody tr:hover{background:#17253a}
+    code{font:12px ui-monospace,SFMono-Regular,Consolas,monospace;color:#c6dcf8}.empty{padding:18px;text-align:center;color:var(--muted);font-size:12px}.error{color:var(--red)}
+    button{border:1px solid #42658d;background:#1b3a5d;color:#fff;border-radius:8px;padding:8px 12px;cursor:pointer;font:inherit;font-size:12px}button:hover{filter:brightness(1.15)}button:disabled{opacity:.55;cursor:wait}
+    button.secondary{background:#17263a;border-color:#354861}button.danger{background:#4a272d;border-color:#75404a}
+    .formrow{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin-top:12px}label{display:grid;gap:5px;color:var(--muted);font-size:11px}input,select{min-width:105px;background:var(--panel2);color:var(--text);border:1px solid #354966;border-radius:7px;padding:9px;font:inherit;font-size:12px}input:focus,select:focus{outline:1px solid var(--blue);border-color:var(--blue)}
+    .result{margin-top:10px;min-height:18px;font-size:12px;overflow-wrap:anywhere}.toolbar{display:flex;align-items:center;gap:10px}.timestamp{font-size:11px;color:var(--muted)}
+    .detail-toggle{margin-top:12px}.raw{display:none;margin-top:10px;padding:12px;background:#0a1321;border:1px solid var(--line);border-radius:8px;max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.5 ui-monospace,monospace;color:#b9c9df}
+    .forward-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.forward-item{padding:11px;border-radius:9px;background:#0d1728}.forward-item span{display:block;color:var(--muted);font-size:11px}.forward-item strong{display:block;margin-top:4px}
+    @media(max-width:1000px){.span-3{grid-column:span 6}.span-4,.span-6,.span-8{grid-column:span 12}}
+    @media(max-width:600px){header{padding:16px 14px}main{padding:16px 12px 28px}.span-3{grid-column:span 12}.headrow{align-items:flex-start}.stat-value{font-size:17px}.card{padding:14px}}
+  </style>
+</head>
+<body>
+<header>
+  <div><h1>Network Manager</h1><div class="sub">Manajemen jaringan server · <span id="host">memuat...</span></div></div>
+  <div class="toolbar"><span class="pill">LAN ONLY</span><button onclick="loadData()">↻ Refresh</button></div>
+</header>
+<main>
+  <div class="headrow"><div><strong>Overview</strong><div class="sub">Ringkasan kondisi interface, routing, VPN, dan firewall.</div></div><span class="timestamp">Diperbarui: <span id="updated">-</span></span></div>
+  <div class="grid">
+    <section class="card span-3"><div class="stat"><div><div class="stat-label">LAN Address</div><div class="stat-value" id="lanIp">-</div><div class="stat-note" id="lanIf">Interface utama</div></div><div class="icon">⌁</div></div></section>
+    <section class="card span-3"><div class="stat"><div><div class="stat-label">Default Gateway</div><div class="stat-value" id="gateway">-</div><div class="stat-note">Jalur default</div></div><div class="icon">⇄</div></div></section>
+    <section class="card span-3"><div class="stat"><div><div class="stat-label">VPN Connections</div><div class="stat-value" id="vpnCount">-</div><div class="stat-note" id="vpnNote">Status layanan VPN</div></div><div class="icon">⌑</div></div></section>
+    <section class="card span-3"><div class="stat"><div><div class="stat-label">Firewall</div><div class="stat-value" id="firewallState">-</div><div class="stat-note">UFW status</div></div><div class="icon">⛨</div></div></section>
+
+    <section class="card span-6">
+      <div class="section-head"><h2>Network Interfaces</h2><small id="interfaceCount">-</small></div>
+      <div class="table-wrap"><table><thead><tr><th>Interface</th><th>IP Address</th><th>State</th><th>RX / TX</th></tr></thead><tbody id="interfaces"><tr><td colspan="4" class="empty">Memuat data...</td></tr></tbody></table></div>
+    </section>
+    <section class="card span-6">
+      <div class="section-head"><h2>VPN Status</h2><small>Service monitoring</small></div>
+      <div class="table-wrap"><table><thead><tr><th>Service</th><th>Status</th></tr></thead><tbody id="vpn"><tr><td colspan="2" class="empty">Memuat data...</td></tr></tbody></table></div>
+      <div class="hint">Status diambil dari systemd. Dashboard tidak memutus atau menyambungkan VPN.</div>
+    </section>
+
+    <section class="card span-8">
+      <div class="section-head"><h2>Routing Table</h2><small id="routeCount">-</small></div>
+      <div class="table-wrap"><table><thead><tr><th>Destination</th><th>Gateway</th><th>Interface</th><th>Protocol</th><th>Status</th></tr></thead><tbody id="routes"><tr><td colspan="5" class="empty">Memuat data...</td></tr></tbody></table></div>
+      <div class="hint">Route lokal, broadcast, multicast, dan IPv6 link-local disembunyikan dari ringkasan. Tidak ada route yang diubah.</div>
+      <button class="secondary detail-toggle" onclick="toggleRaw('routeRaw')">Lihat data route lengkap</button><pre id="routeRaw" class="raw"></pre>
+    </section>
+    <section class="card span-4">
+      <div class="section-head"><h2>IP Forwarding</h2><small>Kernel</small></div>
+      <div class="forward-grid">
+        <div class="forward-item"><span>IPv4 Forwarding</span><strong id="ipv4State">-</strong></div>
+        <div class="forward-item"><span>IPv6 Forwarding</span><strong id="ipv6State">-</strong></div>
+      </div>
+      <div class="formrow">
+        <label>IPv4<select id="ipv4"><option value="1">Aktif</option><option value="0">Nonaktif</option></select></label>
+        <label>IPv6<select id="ipv6"><option value="0">Nonaktif</option><option value="1">Aktif</option></select></label>
+        <button onclick="saveForwarding()">Simpan</button>
+      </div>
+      <div class="hint">Perubahan permanen disimpan ke sysctl. Backup otomatis dibuat sebelum perubahan.</div>
+      <div id="forwardResult" class="result"></div>
+    </section>
+
+    <section class="card span-12">
+      <div class="section-head"><h2>NAT Rules</h2><small id="natCount">-</small></div>
+      <div class="table-wrap"><table><thead><tr><th>Table / Chain</th><th>Source</th><th>Destination</th><th>Match / Port</th><th>Target</th><th>Interface</th></tr></thead><tbody id="nat"><tr><td colspan="6" class="empty">Memuat data...</td></tr></tbody></table></div>
+      <div class="hint">Hanya menampilkan aturan NAT yang terbaca. Belum ada perubahan NAT dari dashboard.</div>
+      <button class="secondary detail-toggle" onclick="toggleRaw('natRaw')">Lihat konfigurasi NAT lengkap</button><pre id="natRaw" class="raw"></pre>
+    </section>
+
+    <section class="card span-12">
+      <div class="section-head"><h2>Firewall UFW</h2><small id="ufwCount">-</small></div>
+      <div class="table-wrap"><table><thead><tr><th>Port</th><th>Protocol</th><th>Action</th><th>Source</th><th>IP Version</th></tr></thead><tbody id="ufw"><tr><td colspan="5" class="empty">Memuat data...</td></tr></tbody></table></div>
+      <h3>Tambah / hapus aturan</h3>
+      <div class="formrow">
+        <label>Aksi<select id="fwAction"><option value="allow">Allow</option><option value="deny">Deny</option><option value="delete-allow">Hapus Allow</option><option value="delete-deny">Hapus Deny</option></select></label>
+        <label>Port<input id="fwPort" type="number" min="1" max="65535" placeholder="443"></label>
+        <label>Protokol<select id="fwProto"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+        <label>Source IP/CIDR<input id="fwSource" placeholder="Opsional"></label>
+        <button onclick="saveFirewall()">Terapkan aturan</button>
+      </div>
+      <div class="hint">Penghapusan harus menggunakan aksi, port, protokol, dan source yang sama persis. Periksa kembali aturan sebelum menerapkan.</div>
+      <div id="fwResult" class="result"></div>
+      <button class="secondary detail-toggle" onclick="toggleRaw('ufwRaw')">Lihat output UFW lengkap</button><pre id="ufwRaw" class="raw"></pre>
+    </section>
+    <section class="card span-12">
+      <div class="section-head"><h2>Link Statistics</h2><small>Traffic counters sejak interface aktif</small></div>
+      <div class="table-wrap"><table><thead><tr><th>Interface</th><th>RX Bytes</th><th>RX Packets</th><th>TX Bytes</th><th>TX Packets</th></tr></thead><tbody id="links"><tr><td colspan="5" class="empty">Memuat data...</td></tr></tbody></table></div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = value => String(value ?? "-").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const bytes = n => {n=Number(n||0);if(n<1024)return n+" B";const u=["KB","MB","GB","TB"];let i=-1;do{n/=1024;i++}while(n>=1024&&i<u.length-1);return n.toFixed(1)+" "+u[i]};
+const pill = (label, kind="neutral") => `<span class="pill ${kind}">${esc(label)}</span>`;
+function rows(id, html, colspan, empty="Tidak ada data"){$(id).innerHTML=html||`<tr><td colspan="${colspan}" class="empty">${empty}</td></tr>`}
+function toggleRaw(id){$(id).style.display=$(id).style.display==="block"?"none":"block"}
+function routeRows(result){
+  if(!result.ok)return {html:"",error:result.error};
+  const all=result.data||[];
+  const filtered=all.filter(r=>!["local","broadcast","multicast"].includes(r.type)&&!String(r.dst||"").startsWith("fe80:")&&r.dst!=="::1");
+  const html=filtered.map(r=>{
+    const dst=r.dst||"default",gw=r.gateway||"Direct",dev=r.dev||"-",proto=r.protocol||"-";
+    const down=(r.flags||[]).includes("linkdown");
+    return `<tr><td><code>${esc(dst)}</code></td><td>${esc(gw)}</td><td>${esc(dev)}</td><td>${esc(proto)}</td><td>${pill(down?"Link down":"Aktif",down?"warn":"good")}</td></tr>`;
+  }).join("");
+  return {html,count:`${filtered.length} route penting · ${all.length} total`,raw:JSON.stringify(all,null,2)};
+}
+function interfaceRows(result){
+  if(!result.ok)return {html:"",error:result.error};
+  const list=result.data||[];
+  const html=list.map(i=>{
+    const ips=(i.addr_info||[]).filter(a=>a.family==="inet"||a.family==="inet6").map(a=>a.local+(a.prefixlen!==undefined?"/"+a.prefixlen:"")).join("<br>")||"-";
+    const up=["UP","UNKNOWN"].includes(String(i.operstate||"").toUpperCase())||((i.flags||[]).includes("UP"));
+    return `<tr><td><strong>${esc(i.ifname)}</strong></td><td><code>${ips.split("<br>").map(esc).join("<br>")}</code></td><td>${pill(i.operstate|| (up?"UP":"DOWN"),up?"good":"warn")}</td><td class="muted">${esc(i.address||"-")}</td></tr>`;
+  }).join("");
+  return {html,count:`${list.length} interface`};
+}
+function linkRows(result){
+  if(!result.ok)return "";
+  return (result.data||[]).map(i=>{const s=i.stats64||i.stats||{},rx=s.rx||{},tx=s.tx||{};return `<tr><td><strong>${esc(i.ifname)}</strong></td><td>${bytes(rx.bytes)}</td><td>${Number(rx.packets||0).toLocaleString("id-ID")}</td><td>${bytes(tx.bytes)}</td><td>${Number(tx.packets||0).toLocaleString("id-ID")}</td></tr>`}).join("");
+}
+function natRows(result){
+  if(!result.ok)return {html:"",error:result.error,raw:""};
+  const lines=(result.output||"").split("\n").filter(x=>x.startsWith("-A "));
+  const parsed=lines.map(line=>{
+    const t=line.trim().split(/\s+/);let src="-",dst="-",proto="-",ports="-",inif="-",outif="-",target="-";
+    for(let i=0;i<t.length;i++){if(t[i]==="-s")src=t[++i];else if(t[i]==="-d")dst=t[++i];else if(t[i]==="-p")proto=t[++i];else if(t[i]==="--dport"||t[i]==="--dports"||t[i]==="--to-ports")ports=t[++i];else if(t[i]==="-i")inif=t[++i];else if(t[i]==="-o")outif=t[++i];else if(t[i]==="-j")target=t[++i]}
+    return `<tr><td>${esc(t[1]||"-")}</td><td><code>${esc(src)}</code></td><td><code>${esc(dst)}</code></td><td>${esc(proto)} ${esc(ports)}</td><td>${pill(target,target==="MASQUERADE"||target==="SNAT"?"good":"neutral")}</td><td>${esc(inif)} / ${esc(outif)}</td></tr>`;
+  }).join("");
+  return {html:parsed,count:`${lines.length} aturan`,raw:result.output||"(Tidak ada aturan NAT)"};
+}
+function ufwRows(result){
+  if(!result.ok)return {html:"",error:result.error,raw:""};
+  const lines=(result.output||"").split("\n"), parsed=[];
+  for(const line of lines){if(!line.includes("ALLOW")&&!line.includes("DENY")&&!line.includes("REJECT")&&!line.includes("LIMIT"))continue;
+    const m=line.trim().match(/^(.+?)\s+(ALLOW|DENY|REJECT|LIMIT)\s+(.+)$/);if(!m)continue;
+    const rule=m[1].trim(),action=m[2],source=m[3].trim(),v6=/\(v6\)/.test(rule)||/\(v6\)/.test(source);
+    const clean=rule.replace(/\s*\(v6\)/g,"").trim(),pm=clean.match(/^(.+?)\/(tcp|udp)$/i);
+    parsed.push({port:pm?pm[1]:clean,proto:pm?pm[2].toUpperCase():"-",action,source:source.replace(/\s*\(v6\)/g,""),version:v6?"IPv6":"IPv4"});
+  }
+  return {html:parsed.map(r=>`<tr><td><code>${esc(r.port)}</code></td><td>${esc(r.proto)}</td><td>${pill(r.action,r.action==="ALLOW"?"good":"warn")}</td><td>${esc(r.source)}</td><td>${esc(r.version)}</td></tr>`).join(""),count:`${parsed.length} aturan`,raw:result.output||""};
+}
+async function loadData(){
+  try{
+    const response=await fetch("/api/status",{cache:"no-store"});if(!response.ok)throw new Error("HTTP "+response.status);
+    const d=await response.json();$("host").textContent=d.hostname||"-";
+    const ifs=interfaceRows(d.interfaces);rows("interfaces",ifs.html,4,ifs.error||"Tidak ada interface");$("interfaceCount").textContent=ifs.count||"";
+    const lan=(d.interfaces.data||[]).find(i=>i.ifname==="ens18")||(d.interfaces.data||[]).find(i=>(i.addr_info||[]).some(a=>a.family==="inet"&&!a.local.startsWith("127.")));
+    const lanAddr=lan&&(lan.addr_info||[]).find(a=>a.family==="inet");
+    $("lanIp").textContent=lanAddr?lanAddr.local:"-";$("lanIf").textContent=lan?lan.ifname:"Interface utama";
+    const rt=routeRows(d.routes);rows("routes",rt.html,5,rt.error||"Tidak ada route");$("routeCount").textContent=rt.count||"Gagal membaca";$("routeRaw").textContent=rt.raw||rt.error||"";
+    const def=(d.routes.data||[]).find(r=>r.dst==="default");$("gateway").textContent=def?.gateway||"-";
+    const v=Object.entries(d.vpn||{});const active=v.filter(x=>x[1]==="active").length;
+    $("vpnCount").textContent=active+" / "+v.length;$("vpnNote").textContent=active===v.length?"Semua koneksi aktif":"Ada koneksi tidak aktif";
+    rows("vpn",v.map(([name,state])=>`<tr><td>${esc(name.replace(".service",""))}</td><td>${pill(state,state==="active"?"good":"bad")}</td></tr>`).join(""),2);
+    const nat=natRows(d.nat);rows("nat",nat.html,6,nat.error||"Tidak ada aturan NAT");$("natCount").textContent=nat.count||"Gagal membaca";$("natRaw").textContent=nat.raw||nat.error||"";
+    const ufw=ufwRows(d.ufw);rows("ufw",ufw.html,5,ufw.error||"Tidak ada aturan firewall");$("ufwCount").textContent=ufw.count||"Gagal membaca";$("ufwRaw").textContent=ufw.raw||ufw.error||"";
+    const ufwActive=/^Status:\s*active/im.test(d.ufw.output||"");$("firewallState").textContent=ufwActive?"Active":"Unknown";
+    $("firewallState").style.color=ufwActive?"var(--green)":"var(--amber)";
+    const fw=d.forwarding||{},v4=fw["net.ipv4.ip_forward"]??"0",v6=fw["net.ipv6.conf.all.forwarding"]??"0";
+    $("ipv4State").innerHTML=v4==="1"?pill("Enabled","good"):pill("Disabled","warn");$("ipv6State").innerHTML=v6==="1"?pill("Enabled","good"):pill("Disabled","warn");
+    $("ipv4").value=String(v4);$("ipv6").value=String(v6);
+    rows("links",linkRows(d.links),5,d.links.error||"Tidak ada statistik");
+    $("updated").textContent=new Date().toLocaleString("id-ID");
+  }catch(e){alert("Gagal mengambil data dashboard: "+e.message)}
+}
+async function post(url,data){const response=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const body=await response.json();if(!response.ok)throw new Error(body.detail||"HTTP "+response.status);return body}
+async function saveForwarding(){
+  const ipv4=Number($("ipv4").value),ipv6=Number($("ipv6").value);
+  if(!confirm(`Terapkan forwarding IPv4=${ipv4} dan IPv6=${ipv6}? Perubahan disimpan permanen.`))return;
+  const out=$("forwardResult");out.textContent="Memproses...";out.classList.remove("error");
+  try{const r=await post("/api/forwarding",{ipv4,ipv6});out.textContent="Berhasil. Backup: "+(r.result.backup||"file baru");await loadData()}
+  catch(e){out.textContent="Gagal: "+e.message;out.classList.add("error")}
+}
+async function saveFirewall(){
+  const action=$("fwAction").value,port=Number($("fwPort").value),protocol=$("fwProto").value,source=$("fwSource").value.trim();
+  if(!Number.isInteger(port)||port<1||port>65535){alert("Isi port 1-65535");return}
+  const label=`${action} ${port}/${protocol}${source?" dari "+source:" dari semua sumber"}`;
+  if(!confirm(`Jalankan aturan UFW: ${label}?`))return;
+  const out=$("fwResult");out.textContent="Memproses...";out.classList.remove("error");
+  try{const r=await post("/api/firewall",{action,port,protocol,source});out.textContent="Berhasil: "+(r.result.output||r.result.command);await loadData()}
+  catch(e){out.textContent="Gagal: "+e.message;out.classList.add("error")}
+}
+loadData();
+</script>
+</body>
+</html>

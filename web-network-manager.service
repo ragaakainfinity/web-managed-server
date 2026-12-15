@@ -1,0 +1,24 @@
+[Unit]
+Description=Web Network Manager (read-only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wnm
+Group=wnm
+WorkingDirectory=/home/inova/web-network-manager
+EnvironmentFile=/etc/web-network-manager.env
+ExecStart=/home/inova/web-network-manager/venv/bin/uvicorn app:app --host 10.10.172.233 --port 8765
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadOnlyPaths=/proc/sys/net
+CapabilityBoundingSet=
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

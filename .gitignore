@@ -1,0 +1,10 @@
+venv/
+__pycache__/
+*.py[cod]
+*.bak
+*.backup-*
+*.before-*
+.env
+.env.*
+!.env.example
+*.backup
